@@ -155,11 +155,12 @@
         </div>
       </div>
     </header>
-    <p class="attrib">Code data from OBD Codes List, https://obdcodeslist.com/code-data.html. Manufacturer lists include ODbL and MIT sources. Nothing here was guessed: empty causes or fixes mean no source published them.</p>
+    <p class="attrib">Code data from OBD Codes List, https://obdcodeslist.com/code-data.html. Manufacturer descriptions include an ODbL database and an MIT database. Empty causes or fixes mean those texts are not in the licensed sources.</p>
+    <p class="banner" id="disclaimer">Diagnostic information only. Have a qualified mechanic inspect the vehicle.</p>
 
     <form id="search-form">
       <label for="q">Code or keyword</label>
-      <input id="q" name="q" autocomplete="off" placeholder="P0420, PO420, 00532, or catalytic converter" required>
+      <input id="q" name="q" autocomplete="off" placeholder="P0420, PO420, P1000, or catalyst" required>
       <label for="make">Vehicle make</label>
       <select id="make" name="make">
         <option value="">Any make</option>
@@ -169,8 +170,8 @@
     <ul class="chips">
       <li><button type="button" class="chip" data-q="P0300" data-make="">P0300</button></li>
       <li><button type="button" class="chip" data-q="P0420" data-make="">P0420</button></li>
-      <li><button type="button" class="chip" data-q="P1570" data-make="FORD">Ford P1570</button></li>
-      <li><button type="button" class="chip" data-q="00532" data-make="VW_GROUP">VW 00532</button></li>
+      <li><button type="button" class="chip" data-q="P1000" data-make="FORD">Ford P1000</button></li>
+      <li><button type="button" class="chip" data-q="P1570" data-make="VW_GROUP">VW P1570</button></li>
       <li><button type="button" class="chip" data-q="misfire" data-make="">Misfire</button></li>
     </ul>
     <p id="status" class="status" role="status"></p>
@@ -179,12 +180,11 @@
     <footer>
       <p><strong>Sources and licences.</strong> Code data from OBD Codes List, https://obdcodeslist.com/code-data.html.</p>
       <ul>
-        <li><a href="https://obdcodeslist.com/code-data.html">OBD Codes List</a> — free CSV with attribution; per-code pages supply many causes and fixes. Where the collected text says a field is unverified, that is shown on the field.</li>
-        <li><a href="https://github.com/autodiag2/database">autodiag2/database</a> — Open Database License (ODbL-1.0) / DbCL-1.0.</li>
-        <li><a href="https://github.com/Wal33D/dtc-database">Wal33D/dtc-database</a> — MIT. <a href="https://github.com/mytrile/obd-trouble-codes">mytrile/obd-trouble-codes</a> — MIT.</li>
-        <li><a href="https://github.com/brendan-w/python-OBD/blob/master/obd/codes.py">python-OBD codes.py</a> — GPL. <a href="https://github.com/Automotive-9/dtc-codes">Automotive-9/dtc-codes</a> — no licence stated. <a href="https://opendtc.net/brands">OpenDTC</a>. <a href="https://www.carparts.com/blog/">CarParts.com</a>.</li>
+        <li><a href="https://obdcodeslist.com/code-data.html">OBD Codes List</a> — free CSV with attribution. The file covers the code, the short description, the category and the warning lamp. It does not include the per-code page text, so causes and fixes are often unavailable.</li>
+        <li><a href="https://github.com/autodiag2/database">autodiag2/database</a> — Open Database License (ODbL-1.0) / Database Contents License (DbCL-1.0). The compiled database on this site is a derivative database under ODbL-1.0.</li>
+        <li><a href="https://github.com/Wal33D/dtc-database">Wal33D/dtc-database</a> — MIT. Copyright (c) 2024 Wal33D (Waleed Judah).</li>
       </ul>
-      <p>Airbag (B) and brake or stability (C) codes should be checked by a qualified mechanic. A flashing check-engine light means stop when it is safe.</p>
+      <p id="page-disclaimer">Diagnostic information only. Have a qualified mechanic inspect the vehicle. For an airbag, brake, ABS or overheating fault: stop driving safely and get it checked.</p>
     </footer>
   </div>
   <script>
@@ -304,10 +304,8 @@
       });
       card.append(callouts);
 
-      if (entry.letter === "B" || entry.letter === "C") {
-        card.append(el("p", "banner", entry.letter === "B"
-          ? "Airbag fault. Have a qualified mechanic check it, whatever this list says."
-          : "Brake or stability fault. Have a qualified mechanic check it, whatever this list says."));
+      if (entry.safety_notice) {
+        card.append(el("p", "banner", entry.safety_notice));
       }
 
       if (!entry.guidance_available) {
@@ -358,8 +356,13 @@
       }
       return card;
     }
+    function showDisclaimer(data) {
+      const banner = document.getElementById("disclaimer");
+      if (banner && data && data.disclaimer) banner.textContent = data.disclaimer;
+    }
     function renderCode(data) {
       results.replaceChildren();
+      showDisclaimer(data);
       const asked = (data.query || "").replace(/\s+/g, "");
       if (data.normalised_code && asked.toUpperCase() !== data.normalised_code) {
         results.append(el("p", "status", "Read as " + data.normalised_code + "."));
@@ -405,6 +408,7 @@
     }
     function renderKeyword(data) {
       results.replaceChildren();
+      showDisclaimer(data);
       const matches = data.matches || [];
       if (!matches.length) {
         results.append(el("p", "banner", data.message || "No matches."));
@@ -412,7 +416,7 @@
         return;
       }
       const makeNote = data.make_label ? " for " + data.make_label + " and generic codes" : "";
-      statusEl.textContent = matches.length + " match" + (matches.length === 1 ? "" : "es") + makeNote + ". A star means causes or fixes are recorded.";
+      statusEl.textContent = matches.length + " match" + (matches.length === 1 ? "" : "es") + makeNote + ".";
       const list = el("ul", "match-list");
       matches.forEach((match) => {
         const item = el("li");
