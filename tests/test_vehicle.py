@@ -6,12 +6,20 @@ import logging
 import urllib.error
 from email.message import Message
 
+import pytest
 from fastapi.testclient import TestClient
 
 import main
-from main import app
+from main import VEHICLE_LOOKUP_ERROR, app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _reset_vehicle_guards(monkeypatch):
+    monkeypatch.delenv("VEHICLE_APP_TOKEN", raising=False)
+    monkeypatch.setenv("VEHICLE_RATE_LIMIT", "1000")
+    main.clear_vehicle_rate_limits()
 
 
 class _Response:
@@ -56,7 +64,7 @@ def test_rejects_registrations_that_are_not_uk_plates(monkeypatch):
         assert response.json() == {"error": "Please provide a valid UK registration."}
 
 
-def test_missing_key_is_a_config_error_and_does_not_call_dvla(monkeypatch):
+def test_missing_key_is_a_friendly_error_and_does_not_call_dvla(monkeypatch, caplog):
     monkeypatch.delenv("DVLA_API_KEY", raising=False)
     called = {"count": 0}
 
@@ -65,9 +73,13 @@ def test_missing_key_is_a_config_error_and_does_not_call_dvla(monkeypatch):
         raise AssertionError("DVLA must not be called without a key")
 
     monkeypatch.setattr(main.urllib.request, "urlopen", urlopen)
-    response = client.post("/api/vehicle", json={"registration": " ab12 cde "})
-    assert response.status_code == 500
-    assert response.json() == {"error": "DVLA_API_KEY is not configured."}
+    with caplog.at_level(logging.ERROR):
+        response = client.post("/api/vehicle", json={"registration": " ab12 cde "})
+    assert response.status_code == 503
+    assert response.json() == {"error": VEHICLE_LOOKUP_ERROR}
+    assert "DVLA_API_KEY" not in response.text
+    assert "AB12CDE" not in caplog.text
+    assert "ab12 cde" not in caplog.text
     assert called["count"] == 0
 
 
@@ -101,7 +113,8 @@ def test_success_maps_the_dvla_payload(monkeypatch):
     assert response.json() == {
         "registration": "AB12CDE",
         "make": "FORD",
-        "model": None,
+        "model": "Not supplied by DVLA",
+        "model_supplied": False,
         "year": 2012,
         "fuel": "PETROL",
         "engineSize": "999cc",
@@ -126,7 +139,8 @@ def test_null_engine_capacity_stays_null(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["engineSize"] is None
-    assert body["model"] is None
+    assert body["model"] == "Not supplied by DVLA"
+    assert body["model_supplied"] is False
     assert body["registration"] == "A1"
     assert body["make"] == "NISSAN"
     assert body["colour"] == "RED"
@@ -154,9 +168,10 @@ def test_other_dvla_errors_are_logged_and_returned_as_502(monkeypatch, caplog):
     with caplog.at_level(logging.ERROR):
         response = client.post("/api/vehicle", json={"registration": "AB12CDE"})
     assert response.status_code == 502
-    assert response.json() == {"error": "Vehicle lookup failed. Please try again."}
+    assert response.json() == {"error": VEHICLE_LOOKUP_ERROR}
     assert "403" in caplog.text
-    assert "forbidden-body" in caplog.text
+    assert "forbidden-body" not in caplog.text
+    assert "AB12CDE" not in caplog.text
     assert "test-key" not in caplog.text
 
 
@@ -168,8 +183,9 @@ def test_transport_errors_are_500(monkeypatch):
 
     monkeypatch.setattr(main.urllib.request, "urlopen", urlopen)
     response = client.post("/api/vehicle", json={"registration": "AB12CDE"})
-    assert response.status_code == 500
-    assert response.json() == {"error": "Vehicle lookup failed. Please try again."}
+    assert response.status_code == 503
+    assert response.json() == {"error": VEHICLE_LOOKUP_ERROR}
+    assert "AB12CDE" not in response.text
 
 
 def test_custom_dvla_url_is_read_per_request(monkeypatch):
@@ -186,3 +202,102 @@ def test_custom_dvla_url_is_read_per_request(monkeypatch):
     assert response.status_code == 200
     assert captured["url"] == "https://example.test/vehicles"
     assert response.json()["make"] == "VAUXHALL"
+    assert response.json()["model"] == "Not supplied by DVLA"
+    assert response.json()["model_supplied"] is False
+
+
+def test_a_model_from_the_payload_is_kept(monkeypatch):
+    monkeypatch.setenv("DVLA_API_KEY", "test-key")
+
+    def urlopen(request, timeout):
+        return _Response(200, json.dumps({"make": "FORD", "model": "FOCUS"}))
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", urlopen)
+    response = client.post("/api/vehicle", json={"registration": "AB12CDE"})
+    assert response.status_code == 200
+    assert response.json()["model"] == "FOCUS"
+    assert response.json()["model_supplied"] is True
+
+
+def test_app_token_is_required_only_when_configured(monkeypatch):
+    monkeypatch.setenv("DVLA_API_KEY", "test-key")
+    monkeypatch.setenv("VEHICLE_APP_TOKEN", "app-secret")
+    called = {"count": 0}
+
+    def urlopen(request, timeout):
+        called["count"] += 1
+        return _Response(200, json.dumps({"make": "FORD", "model": "FOCUS"}))
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", urlopen)
+    missing = client.post("/api/vehicle", json={"registration": "AB12CDE"})
+    assert missing.status_code == 401
+    assert "app-secret" not in missing.text
+    assert called["count"] == 0
+
+    wrong = client.post("/api/vehicle", json={"registration": "AB12CDE"}, headers={"X-App-Token": "nope"})
+    assert wrong.status_code == 401
+    assert called["count"] == 0
+
+    allowed = client.post(
+        "/api/vehicle",
+        json={"registration": "AB12CDE"},
+        headers={"Authorization": "Bearer app-secret"},
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["make"] == "FORD"
+    assert called["count"] == 1
+
+
+def test_vehicle_lookup_is_rate_limited_per_ip(monkeypatch, caplog):
+    monkeypatch.setenv("DVLA_API_KEY", "test-key")
+    monkeypatch.setenv("VEHICLE_RATE_LIMIT", "2")
+    monkeypatch.setenv("VEHICLE_RATE_WINDOW_SECONDS", "3600")
+    main.clear_vehicle_rate_limits()
+    called = {"count": 0}
+
+    def urlopen(request, timeout):
+        called["count"] += 1
+        return _Response(200, json.dumps({"make": "FORD"}))
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", urlopen)
+    headers = {"X-Forwarded-For": "203.0.113.50"}
+    for _ in range(2):
+        ok = client.post("/api/vehicle", json={"registration": "AB12CDE"}, headers=headers)
+        assert ok.status_code == 200
+    with caplog.at_level(logging.ERROR):
+        limited = client.post("/api/vehicle", json={"registration": "AB12CDE"}, headers=headers)
+    assert limited.status_code == 429
+    assert "wait" in limited.json()["error"].lower()
+    assert "AB12CDE" not in limited.text
+    assert "AB12CDE" not in caplog.text
+    assert called["count"] == 2
+
+
+def test_cors_allows_only_configured_origins(monkeypatch):
+    open_response = client.get("/api/codes", params={"q": "P0300"}, headers={"Origin": "https://evil.example"})
+    assert open_response.headers.get("access-control-allow-origin") is None
+
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+    wildcard = client.get("/api/codes", params={"q": "P0300"}, headers={"Origin": "https://evil.example"})
+    assert wildcard.headers.get("access-control-allow-origin") is None
+
+    monkeypatch.setenv("CORS_ORIGINS", "https://app.example, https://other.example")
+    allowed = client.get("/api/codes", params={"q": "P0300"}, headers={"Origin": "https://app.example"})
+    assert allowed.headers["access-control-allow-origin"] == "https://app.example"
+    blocked = client.options(
+        "/api/vehicle",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert blocked.headers.get("access-control-allow-origin") is None
+    preflight = client.options(
+        "/api/vehicle",
+        headers={
+            "Origin": "https://other.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert preflight.status_code == 204
+    assert preflight.headers["access-control-allow-origin"] == "https://other.example"

@@ -1,9 +1,8 @@
 """Build and open the fault-code SQLite database.
 
-`data/codes.csv.gz` is the copy that ships with the app (about 2 MB). The
-first startup unpacks it into SQLite and builds a full-text index. Later
-startups reuse that file. The uncompressed CSV is about 29 MB and is not
-served to the browser.
+`data/codes.csv.gz` is the copy that ships with the app. The first startup
+unpacks it into SQLite and builds a full-text index. Later startups reuse
+that file. The database is not served to the browser.
 """
 
 from __future__ import annotations

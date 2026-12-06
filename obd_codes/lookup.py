@@ -13,6 +13,7 @@ import re
 import sqlite3
 
 from obd_codes.db import get_conn
+from obd_codes.notices import DISCLAIMER, safety_notice_text
 from obd_codes.sources import ATTRIBUTION, describe_url, parse_field_source
 
 ALIASES = {
@@ -246,6 +247,8 @@ def serialise_entry(row, relation: str) -> dict:
     seen: set[str] = set()
     for url in urls:
         described = describe_url(url)
+        if not described:
+            continue
         key = described.get("url") or described.get("name") or ""
         if not key or key in seen:
             continue
@@ -288,6 +291,13 @@ def serialise_entry(row, relation: str) -> dict:
         "fields": fields,
         "source_urls": urls,
         "sources": sources,
+        "safety_notice": safety_notice_text(
+            letter=row["letter"],
+            description=row["description"],
+            warning_lamp=row["warning_lamp"],
+            severity_text=fields["severity"]["text"],
+        ),
+        "disclaimer": DISCLAIMER,
     }
 
 
@@ -352,6 +362,8 @@ def lookup_code(code: str, make: str | None) -> dict:
         "entries": entries,
         "matches": [],
         "attribution": ATTRIBUTION,
+        "disclaimer": DISCLAIMER,
+        "safety_notice": next((entry["safety_notice"] for entry in entries if entry.get("safety_notice")), None),
     }
 
 
@@ -435,6 +447,8 @@ def lookup_keyword(query: str, make: str | None, limit: int) -> dict:
         "entries": [],
         "matches": [],
         "attribution": ATTRIBUTION,
+        "disclaimer": DISCLAIMER,
+        "safety_notice": None,
     }
     if not terms:
         base["message"] = "No matches."
@@ -490,9 +504,18 @@ def lookup_keyword(query: str, make: str | None, limit: int) -> dict:
             "has_guidance": bool(r["causes"] or r["diagnosis"] or r["fixes"] or r["meaning"]),
             "original_language": "original language" in (r["notes"] or "").lower(),
             "warning_lamp": r["warning_lamp"],
+            "safety_notice": safety_notice_text(
+                letter=(r["code"] or "")[:1],
+                description=r["description"],
+                warning_lamp=r["warning_lamp"],
+            ),
         }
         for r in ranked[:limit]
     ]
+    base["safety_notice"] = next(
+        (match["safety_notice"] for match in base["matches"] if match.get("safety_notice")),
+        None,
+    )
     return base
 
 
@@ -542,6 +565,8 @@ def search(query: str, make: str | None = None, limit: int = 30) -> dict:
             "entries": [],
             "matches": [],
             "attribution": ATTRIBUTION,
+            "disclaimer": DISCLAIMER,
+            "safety_notice": None,
         }
     code = normalise_code(text)
     if code:
@@ -557,5 +582,5 @@ def makes_payload() -> dict:
     for option in MAKE_OPTIONS:
         aliases = sorted(alias for alias, group in ALIASES.items() if group == option["id"])
         options.append({**option, "aliases": aliases})
-    return {"makes": options, "attribution": ATTRIBUTION}
+    return {"makes": options, "attribution": ATTRIBUTION, "disclaimer": DISCLAIMER}
 
